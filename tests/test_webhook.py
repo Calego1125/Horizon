@@ -1572,6 +1572,7 @@ class TestHTTPStatusHandling:
         self._cleanup()
 
     def test_3xx_redirect_prints_warning(self):
+        """Status reporting is a unit test; redirect resolution belongs to safe_request."""
         notifier = self._make_notifier()
         mock_response = MagicMock()
         mock_response.status_code = 301
@@ -1579,20 +1580,15 @@ class TestHTTPStatusHandling:
         mock_response.headers = {"location": "https://new-url.com"}
 
         mock_console = MagicMock()
-
-        with patch("httpx.AsyncClient") as mock_client_cls:
-            mock_client = AsyncMock()
-            mock_client.get = AsyncMock(return_value=mock_response)
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client_cls.return_value = mock_client
-
-            notifier.console = mock_console
-            _run_async(notifier.notify({"date": "2026-04-24"}))
-
+        notifier.console = mock_console
+        try:
+            result = notifier._handle_response_status(mock_response, _TEST_URL)
             printed = " ".join(str(c) for c in mock_console.print.call_args_list)
             assert "redirect" in printed.lower()
-        self._cleanup()
+            assert result.status_code == 301
+            assert result.sent is False
+        finally:
+            self._cleanup()
 
     def test_4xx_client_error_prints_warning(self):
         notifier = self._make_notifier()
