@@ -181,11 +181,13 @@ def _markdown(content: str) -> dict[str, str]:
     return {"tag": "markdown", "content": content}
 
 
-def _collapsible_panel(title: str, content: str) -> dict[str, Any]:
-    """Build a Feishu Card JSON 2.0 collapsible panel."""
+def _collapsible_panel(
+    title: str, content: str, *, expanded: bool = False
+) -> dict[str, Any]:
+    """Build a Feishu Card JSON 2.0 panel with an explicit initial state."""
     return {
         "tag": "collapsible_panel",
-        "expanded": False,
+        "expanded": expanded,
         "header": {
             "title": _text(title),
             "icon": {
@@ -199,6 +201,35 @@ def _collapsible_panel(title: str, content: str) -> dict[str, Any]:
         "border": {"color": "grey", "corner_radius": "5px"},
         "elements": [_markdown(content)],
     }
+
+
+def _format_feishu_full_item(
+    content: str, url: str, *, language: str
+) -> str:
+    """Remove duplicate item headings and keep the source link prominent."""
+    cleaned = _format_markdown_for_webhook(content).strip()
+    lines = cleaned.splitlines()
+
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if lines and re.match(r"^(?:第\s*\d+/\d+\s*条|Item\s+\d+/\d+)$", lines[0].strip()):
+        lines.pop(0)
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if lines and re.match(r"^#{1,6}\s+", lines[0].strip()):
+        lines.pop(0)
+    while lines and lines[-1].strip() in {"", "---"}:
+        lines.pop()
+
+    try:
+        safe_url = validate_http_url(url)
+    except (UnsafeURLError, ValueError):
+        safe_url = ""
+
+    source_label = "原文链接" if language == "zh" else "Source"
+    source_line = f"{source_label}: [打开原文]({safe_url})" if safe_url else source_label
+    body = "\n".join(lines).strip()
+    return f"{source_line}\n\n{body}" if body else source_line
 
 
 def _extract_headers(headers_str: Optional[str]) -> dict:
@@ -341,11 +372,113 @@ class WebhookNotifier:
         headers["Content-Type"] = content_type
         return request_url, body_content, headers
 
+    def _can_use_feishu_full(self) -> bool:
+        """Return whether this notifier should render a full Feishu/Lark card."""
+        platform = getattr(self.config, "platform", "generic")
+        layout = getattr(self.config, "layout", "markdown")
+        return _is_feishu_platform(platform) and layout == "full"
+
     def _can_use_feishu_collapsible(self) -> bool:
-        """Return whether this notifier should render Feishu collapsible cards."""
+        """Return whether this notifier should render legacy collapsed Feishu cards."""
         platform = getattr(self.config, "platform", "generic")
         layout = getattr(self.config, "layout", "markdown")
         return _is_feishu_platform(platform) and layout == "collapsible"
+
+    def _build_feishu_full_overview(
+        self,
+        item_count: int,
+        all_items_count: int,
+        date: str,
+        lang: str,
+    ) -> str:
+        """Build a compact, non-redundant intro for the complete Feishu card."""
+        if lang == "zh":
+            if item_count == 0:
+                return f"已检索 {all_items_count} 条内容，今天暂无达到重要性阈值的资讯。"
+            return (
+                f"今日精选 {item_count} 条｜检索来源 {all_items_count} 条。"
+                "完整内容默认展开，原文链接可直接打开。"
+            )
+
+        if item_count == 0:
+            return f"Checked {all_items_count} items; none met the importance threshold today."
+        return (
+            f"{item_count} selected items from {all_items_count} fetched sources. "
+            "The full briefing is expanded below with direct source links."
+        )
+
+    def _build_feishu_full_body(
+        self,
+        important_items: List[ContentItem],
+        all_items_count: int,
+        date: str,
+        lang: str,
+        summarizer: DailySummarizer,
+    ) -> dict[str, Any]:
+        """Build one readable card with every selected item visible by default."""
+        view = summarizer.build_view(important_items, lang)
+        elements: list[dict[str, Any]] = [
+            _markdown(
+                self._build_feishu_full_overview(
+                    item_count=len(important_items),
+                    all_items_count=all_items_count,
+                    date=date,
+                    lang=lang,
+                )
+            )
+        ]
+
+        for group in view.groups:
+            group_label = (
+                f"**{group.name} · {len(group.items)} 条**"
+                if lang == "zh"
+                else f"**{group.name} · {len(group.items)} items**"
+            )
+            elements.append(_markdown(group_label))
+            for view_item in group.items:
+                panel_title = f"{view_item.global_index:02d}  {view_item.title}"
+                item_content = summarizer.generate_webhook_item(
+                    view_item.item,
+                    language=lang,
+                    index=view_item.index,
+                    total=view_item.group_count,
+                    title=view_item.title,
+                    score=view_item.score,
+                )
+                elements.append(
+                    _collapsible_panel(
+                        panel_title,
+                        _format_feishu_full_item(
+                            item_content, str(view_item.item.url), language=lang
+                        ),
+                        expanded=True,
+                    )
+                )
+
+        return {
+            "msg_type": "interactive",
+            "card": {
+                "schema": "2.0",
+                "config": {
+                    "wide_screen_mode": True,
+                    "update_multi": True,
+                },
+                "header": {
+                    "title": {
+                        "tag": "plain_text",
+                        "content": (
+                            f"Horizon · 每日灵感雷达 · {date}"
+                            if lang == "zh"
+                            else f"Horizon · Daily Ideas · {date}"
+                        ),
+                    },
+                    "template": "blue",
+                },
+                "body": {
+                    "elements": elements,
+                },
+            },
+        }
 
     def _build_feishu_collapsible_overview(
         self,
@@ -477,6 +610,33 @@ class WebhookNotifier:
             "result": "success",
             "timestamp": str(int(datetime.now(timezone.utc).timestamp())),
         }
+
+        if self._can_use_feishu_full():
+            full_overview = self._build_feishu_full_overview(
+                item_count=len(important_items),
+                all_items_count=all_items_count,
+                date=date,
+                lang=lang,
+            )
+            return [
+                {
+                    **base_vars,
+                    "message_title": (
+                        f"Horizon · 每日灵感雷达 · {date}"
+                        if lang == "zh"
+                        else f"Horizon · Daily Ideas · {date}"
+                    ),
+                    "message_kind": "full_card",
+                    "summary": full_overview,
+                    "_request_body_override": self._build_feishu_full_body(
+                        important_items=important_items,
+                        all_items_count=all_items_count,
+                        date=date,
+                        lang=lang,
+                        summarizer=summarizer,
+                    ),
+                }
+            ]
 
         if self._can_use_feishu_collapsible():
             return [

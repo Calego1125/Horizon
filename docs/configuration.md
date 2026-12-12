@@ -868,7 +868,8 @@ When `request_body` is a JSON object or array, Horizon renders placeholders and 
 `layout` controls how each message is rendered:
 
 - `markdown`: Uses your `request_body` template for each message. This is the default and works with generic webhooks, DingTalk, Slack, Discord, Feishu, and Lark.
-- `collapsible`: Currently supported for `platform: "feishu"` or `"lark"`. Horizon ignores `request_body` and builds one Feishu/Lark Card JSON 2.0 message with each item in a collapsed panel.
+- `full`: Supported for `platform: "feishu"` or `"lark"`. Horizon ignores `request_body` and sends one complete Card JSON 2.0 briefing with category labels, one title per item, direct source links, and every item expanded by default.
+- `collapsible`: Legacy compact layout for `platform: "feishu"` or `"lark"`. Horizon ignores `request_body` and builds one card with each item initially collapsed.
 
 For platforms without a platform-specific layout, keep `layout: "markdown"` and choose the message count with `delivery`.
 
@@ -950,7 +951,7 @@ In Feishu or Lark, create a custom group robot and use a custom keyword such as 
 
 Use Card JSON 2.0 for Markdown rendering. The card must include `"schema": "2.0"` and put rich-text Markdown components under `card.body.elements`.
 
-To keep the group chat compact while still allowing readers to browse the full briefing inside Feishu, use the collapsible layout:
+For a complete, readable briefing in one message, use the full layout. Every selected item is expanded by default, and its title appears only once:
 
 ```json
 {
@@ -958,14 +959,14 @@ To keep the group chat compact while still allowing readers to browse the full b
     "enabled": true,
     "url_env": "HORIZON_WEBHOOK_URL",
     "platform": "feishu",
-    "layout": "collapsible",
+    "layout": "full",
     "fallback_layout": "markdown",
     "languages": ["zh"]
   }
 }
 ```
 
-With this layout, Horizon sends one interactive card containing the overview and one collapsed panel per selected item. Each panel can be expanded in Feishu to read the full item detail. The regular `request_body` template is ignored for this rendered card.
+With this layout, Horizon sends one interactive card containing a compact overview, category labels, and one expanded panel per selected item. Each item title appears once, the source link stays visible, and the complete item body is shown immediately. The regular `request_body` template is ignored for this rendered card. Use `layout: "collapsible"` only when an initially folded message is preferred.
 
 ```json
 {
